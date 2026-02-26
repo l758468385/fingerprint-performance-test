@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FingerprintJS 组件耗时测试</title>
+    <style>
+      :root {
+        --bg: #f5f7fb;
+        --card: #ffffff;
+        --text: #1f2937;
+        --muted: #6b7280;
+        --line: #e5e7eb;
+        --primary: #0f766e;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        padding: 20px;
+      }
+
+      .container {
+        max-width: 900px;
+        margin: 0 auto;
+        display: grid;
+        gap: 12px;
+      }
+
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 22px;
+      }
+
+      .sub {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .controls {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        align-items: end;
+      }
+
+      .field {
+        display: grid;
+        gap: 5px;
+      }
+
+      .field label {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      input {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 8px 10px;
+        min-width: 120px;
+      }
+
+      button {
+        border: 0;
+        border-radius: 8px;
+        padding: 9px 14px;
+        color: white;
+        background: var(--primary);
+        cursor: pointer;
+      }
+
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      #status {
+        margin: 8px 0 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+
+      th,
+      td {
+        border-bottom: 1px solid var(--line);
+        padding: 9px 8px;
+        text-align: left;
+        font-size: 13px;
+      }
+
+      th {
+        background: #f8fafc;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <section class="card">
+        <h1>FingerprintJS v3.3.6 组件耗时测试</h1>
+        <p class="sub">仅展示每个组件耗时，用于快速定位高耗时组件。</p>
+      </section>
+
+      <section class="card">
+        <div class="controls">
+          <div class="field">
+            <label for="runs">采样次数</label>
+            <input id="runs" type="number" min="1" max="30" value="10" />
+          </div>
+          <div class="field">
+            <label for="interval">间隔(ms)</label>
+            <input id="interval" type="number" min="0" max="3000" value="120" />
+          </div>
+          <button id="runBtn">开始测试</button>
+        </div>
+        <p id="status">等待测试。</p>
+      </section>
+
+      <section class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>组件</th>
+              <th>平均耗时(ms)</th>
+              <th>P95(ms)</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </section>
+    </main>
+
+    <script type="module">
+      const fpUmdUrl =
+        "https://cdn.jsdelivr.net/npm/@fingerprintjs/fingerprintjs@3.3.6/dist/fp.umd.min.js";
+
+      const els = {
+        runs: document.getElementById("runs"),
+        interval: document.getElementById("interval"),
+        runBtn: document.getElementById("runBtn"),
+        status: document.getElementById("status"),
+        tbody: document.getElementById("tbody"),
+      };
+
+      let fp;
+      let running = false;
+
+      function sleep(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      }
+
+      function mean(list) {
+        if (!list.length) return 0;
+        return list.reduce((sum, n) => sum + n, 0) / list.length;
+      }
+
+      function quantile(list, q) {
+        if (!list.length) return 0;
+        const sorted = [...list].sort((a, b) => a - b);
+        const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1));
+        return sorted[idx];
+      }
+
+      function clampInt(value, min, max) {
+        const n = Number.parseInt(value, 10);
+        if (Number.isNaN(n)) return min;
+        return Math.max(min, Math.min(max, n));
+      }
+
+      async function loadFpLib() {
+        if (window.FingerprintJS) return window.FingerprintJS;
+        await new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = fpUmdUrl;
+          script.async = true;
+          script.onload = resolve;
+          script.onerror = () => reject(new Error("FingerprintJS 脚本加载失败"));
+          document.head.appendChild(script);
+        });
+        if (!window.FingerprintJS) {
+          throw new Error("FingerprintJS 全局对象不存在");
+        }
+        return window.FingerprintJS;
+      }
+
+      function renderRows(rows) {
+        els.tbody.innerHTML = "";
+        for (const row of rows) {
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${row.key}</td>
+            <td>${row.avg.toFixed(2)}</td>
+            <td>${row.p95.toFixed(2)}</td>
+          `;
+          els.tbody.appendChild(tr);
+        }
+      }
+
+      async function run() {
+        if (running) return;
+        running = true;
+        els.runBtn.disabled = true;
+
+        const runs = clampInt(els.runs.value, 1, 30);
+        const interval = clampInt(els.interval.value, 0, 3000);
+
+        try {
+          if (!fp) {
+            els.status.textContent = "正在加载 FingerprintJS...";
+            fp = await loadFpLib();
+          }
+
+          els.status.textContent = "准备采样...";
+          await fp.prepareForSources(50);
+
+          const keys = Object.keys(fp.sources);
+          const stat = new Map();
+          keys.forEach((k) => stat.set(k, []));
+
+          for (let i = 0; i < runs; i += 1) {
+            els.status.textContent = `采样中 ${i + 1}/${runs}...`;
+            const getComponents = fp.loadSources(fp.sources, { debug: false }, []);
+            const components = await getComponents();
+
+            for (const key of keys) {
+              const duration = Number(components[key]?.duration || 0);
+              stat.get(key).push(duration);
+            }
+
+            if (interval > 0 && i < runs - 1) {
+              await sleep(interval);
+            }
+          }
+
+          const rows = keys
+            .map((key) => {
+              const list = stat.get(key) || [];
+              return {
+                key,
+                avg: mean(list),
+                p95: quantile(list, 0.95),
+              };
+            })
+            .sort((a, b) => b.avg - a.avg);
+
+          renderRows(rows);
+          els.status.textContent = `完成：${runs} 次采样。`;
+        } catch (err) {
+          els.status.textContent = `失败：${err?.message || String(err)}`;
+        } finally {
+          running = false;
+          els.runBtn.disabled = false;
+        }
+      }
+
+      els.runBtn.addEventListener("click", run);
+    </script>
+  </body>
+</html>
